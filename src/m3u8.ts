@@ -83,295 +83,182 @@ export interface DateRange {
 // Parser
 // ============================================================================
 
+/** Tags that describe the whole media playlist, wherever they appear in it. */
+const PLAYLIST_TAGS = new Set([
+  'EXT-X-VERSION',
+  'EXT-X-INDEPENDENT-SEGMENTS',
+  'EXT-X-TARGETDURATION',
+  'EXT-X-MEDIA-SEQUENCE',
+  'EXT-X-DISCONTINUITY-SEQUENCE',
+  'EXT-X-PLAYLIST-TYPE',
+  'EXT-X-I-FRAMES-ONLY',
+  'EXT-X-START',
+  'EXT-X-DEFINE',
+  'EXT-X-SERVER-CONTROL',
+  'EXT-X-PART-INF',
+  'EXT-X-ENDLIST',
+]);
+
+/** Tags that belong to the next segment even when they precede the first one. */
+const SEGMENT_TAGS = new Set([
+  'EXT-X-BYTERANGE',
+  'EXT-X-DISCONTINUITY',
+  'EXT-X-KEY',
+  'EXT-X-MAP',
+  'EXT-X-PROGRAM-DATE-TIME',
+  'EXT-X-DATERANGE',
+  'EXT-X-GAP',
+  'EXT-X-BITRATE',
+  'EXT-X-CUE-OUT',
+  'EXT-X-CUE-OUT-CONT',
+  'EXT-X-CUE-IN',
+]);
+
+type SegmentDraft = Partial<MediaSegment> & { tags: Tag[] };
+
 export function parseM3U8(content: string): M3U8Playlist {
-  const lines = content.split(/\r?\n/).filter(line => line.trim().length > 0);
+  const lines = content.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
 
   if (!lines[0]?.startsWith('#EXTM3U')) {
     throw new Error('Invalid M3U8: must start with #EXTM3U');
   }
 
-  const playlist: M3U8Playlist = {
-    type: 'media',
-    tags: [],
-  };
+  const playlist: M3U8Playlist = { type: 'media', tags: [] };
+  let segment: SegmentDraft = { tags: [] };
+  let variant: Omit<Variant, 'uri'> | undefined;
 
-  let currentSegment: Partial<MediaSegment> | null = null;
-  let currentVariant: Partial<Variant> | null = null;
-  let segmentTags: Tag[] = [];
-  let variantTags: Tag[] = [];
+  // These apply to every following segment until replaced
+  let map: MediaInitSection | undefined;
+  let key: EncryptionKey | undefined;
 
-  // Sticky state: these tags apply to all subsequent segments until replaced
-  let stickyMap: MediaInitSection | undefined;
-  let stickyKey: EncryptionKey | undefined;
-
-  for (let i = 1; i < lines.length; i++) {
-    const line = lines[i].trim();
-
+  for (const line of lines.slice(1)) {
     if (!line.startsWith('#')) {
-      // URI line
-      if (currentSegment) {
-        // Media segment URI
-        currentSegment.uri = line;
-        playlist.segments = playlist.segments || [];
-        playlist.segments.push(currentSegment as MediaSegment);
-        currentSegment = null;
-        segmentTags = [];
-      } else if (currentVariant) {
-        // Variant stream URI
-        currentVariant.uri = line;
-        playlist.variants = playlist.variants || [];
-        playlist.variants.push(currentVariant as Variant);
-        currentVariant = null;
-        variantTags = [];
+      if (variant) {
+        (playlist.variants ??= []).push({ ...variant, uri: line });
+        variant = undefined;
+      } else if (segment.duration !== undefined) {
+        (playlist.segments ??= []).push({ ...segment, duration: segment.duration, uri: line, map, key });
+        segment = { tags: [] };
       }
       continue;
     }
 
     const tag = parseTag(line);
 
-    // Handle playlist-level tags
-    if (tag.name === 'EXT-X-VERSION') {
-      playlist.version = parseInt(tag.value || '1', 10);
-      playlist.tags.push(tag);
-    } else if (tag.name === 'EXT-X-INDEPENDENT-SEGMENTS') {
-      playlist.independentSegments = true;
-      playlist.tags.push(tag);
-    } else if (tag.name === 'EXT-X-STREAM-INF') {
-      // Master playlist variant
+    if (tag.name === 'EXT-X-STREAM-INF') {
       playlist.type = 'master';
-      const attrs = tag.attributes || {};
-      currentVariant = {
-        bandwidth: parseInt(attrs.BANDWIDTH || '0', 10),
-        averageBandwidth: attrs['AVERAGE-BANDWIDTH'] ? parseInt(attrs['AVERAGE-BANDWIDTH'], 10) : undefined,
-        codecs: attrs.CODECS,
-        resolution: attrs.RESOLUTION,
-        frameRate: attrs['FRAME-RATE'] ? parseFloat(attrs['FRAME-RATE']) : undefined,
-        hdcpLevel: attrs['HDCP-LEVEL'],
-        audio: attrs.AUDIO,
-        video: attrs.VIDEO,
-        subtitles: attrs.SUBTITLES,
-        closedCaptions: attrs['CLOSED-CAPTIONS'],
-        programId: attrs['PROGRAM-ID'] ? parseInt(attrs['PROGRAM-ID'], 10) : undefined,
-        attributes: attrs,
-        tags: [...variantTags, tag],
-        uri: '',
-      };
-      variantTags = [];
-    } else if (tag.name === 'EXTINF') {
-      // Media segment — apply sticky map/key from preceding tags
-      currentSegment = {
-        duration: parseFloat(tag.value?.split(',')[0] || '0'),
-        title: tag.value?.split(',').slice(1).join(',') || undefined,
-        map: stickyMap,
-        key: stickyKey,
-        tags: [...segmentTags, tag],
-        uri: '',
-      };
-      segmentTags = [];
-    } else if (tag.name === 'EXT-X-BYTERANGE') {
-      if (currentSegment) {
-        currentSegment.byteRange = tag.value;
-        currentSegment.tags?.push(tag);
-      } else {
-        segmentTags.push(tag);
-      }
-    } else if (tag.name === 'EXT-X-DISCONTINUITY') {
-      if (currentSegment) {
-        currentSegment.discontinuity = true;
-        currentSegment.tags?.push(tag);
-      } else {
-        segmentTags.push(tag);
-      }
-    } else if (tag.name === 'EXT-X-KEY') {
-      const attrs = tag.attributes || {};
-      const key: EncryptionKey = {
-        method: attrs.METHOD || 'NONE',
-        uri: attrs.URI,
-        iv: attrs.IV,
-        keyFormat: attrs.KEYFORMAT,
-        keyFormatVersions: attrs.KEYFORMATVERSIONS,
-        attributes: attrs,
-      };
-      stickyKey = key;
-      if (currentSegment) {
-        currentSegment.key = key;
-        currentSegment.tags?.push(tag);
-      } else {
-        segmentTags.push(tag);
-      }
-    } else if (tag.name === 'EXT-X-MAP') {
-      const attrs = tag.attributes || {};
-      const map: MediaInitSection = {
-        uri: attrs.URI || '',
-        byteRange: attrs.BYTERANGE,
-        attributes: attrs,
-      };
-      stickyMap = map;
-      if (currentSegment) {
-        currentSegment.map = map;
-        currentSegment.tags?.push(tag);
-      } else {
-        segmentTags.push(tag);
-      }
-    } else if (tag.name === 'EXT-X-PROGRAM-DATE-TIME') {
-      if (currentSegment) {
-        currentSegment.programDateTime = tag.value;
-        currentSegment.tags?.push(tag);
-      } else {
-        segmentTags.push(tag);
-      }
-    } else if (tag.name === 'EXT-X-DATERANGE') {
-      const attrs = tag.attributes || {};
-      const dateRange: DateRange = {
-        id: attrs.ID || '',
-        classId: attrs.CLASS,
-        startDate: attrs['START-DATE'] || '',
-        endDate: attrs['END-DATE'],
-        duration: attrs.DURATION ? parseFloat(attrs.DURATION) : undefined,
-        plannedDuration: attrs['PLANNED-DURATION'] ? parseFloat(attrs['PLANNED-DURATION']) : undefined,
-        attributes: attrs,
-      };
-      if (currentSegment) {
-        currentSegment.dateRange = dateRange;
-        currentSegment.tags?.push(tag);
-      } else {
-        segmentTags.push(tag);
-      }
+      variant = parseVariant(tag);
     } else if (tag.name === 'EXT-X-MEDIA') {
-      // Media rendition (master playlist)
       playlist.type = 'master';
       playlist.tags.push(tag);
-    } else if (currentVariant) {
-      variantTags.push(tag);
-    } else if (currentSegment) {
-      currentSegment.tags?.push(tag);
+    } else if (tag.name === 'EXTINF') {
+      const [duration, ...title] = (tag.value ?? '').split(',');
+      segment.duration = parseFloat(duration);
+      segment.title = title.join(',') || undefined;
+      segment.tags.push(tag);
+    } else if (isSegmentTag(tag, playlist, segment)) {
+      segment.tags.push(tag);
+
+      if (tag.name === 'EXT-X-KEY') key = parseKey(tag);
+      else if (tag.name === 'EXT-X-MAP') map = parseMap(tag);
+      else if (tag.name === 'EXT-X-BYTERANGE') segment.byteRange = tag.value;
+      else if (tag.name === 'EXT-X-DISCONTINUITY') segment.discontinuity = true;
+      else if (tag.name === 'EXT-X-PROGRAM-DATE-TIME') segment.programDateTime = tag.value;
+      else if (tag.name === 'EXT-X-DATERANGE') segment.dateRange = parseDateRange(tag);
     } else {
-      // Check if this is a segment-level tag that should be stored for next segment
-      if (isSegmentLevelTag(tag.name)) {
-        segmentTags.push(tag);
-      } else if (isVariantLevelTag(tag.name)) {
-        variantTags.push(tag);
-      } else {
-        playlist.tags.push(tag);
-      }
+      if (tag.name === 'EXT-X-VERSION') playlist.version = parseInt(tag.value ?? '1', 10);
+      if (tag.name === 'EXT-X-INDEPENDENT-SEGMENTS') playlist.independentSegments = true;
+      playlist.tags.push(tag);
     }
   }
+
+  // Tags after the last URI have no segment to belong to
+  playlist.tags.push(...segment.tags.filter(tag => tag.name !== 'EXTINF'));
 
   return playlist;
 }
 
-function parseTag(line: string): Tag {
-  const colonIndex = line.indexOf(':');
+function isSegmentTag(tag: Tag, playlist: M3U8Playlist, segment: SegmentDraft): boolean {
+  if (SEGMENT_TAGS.has(tag.name)) return true;
 
-  if (colonIndex === -1) {
-    return {
-      name: line.substring(1),
-      rawLine: line,
-    };
-  }
+  // An unknown tag stays where it was: in the header, or next to its segment
+  const insideSegments = playlist.segments !== undefined || segment.duration !== undefined;
+  return insideSegments && !PLAYLIST_TAGS.has(tag.name);
+}
 
-  const name = line.substring(1, colonIndex);
-  const valueStr = line.substring(colonIndex + 1);
-
-  // Check if the value contains attributes
-  if (hasAttributes(valueStr)) {
-    const attributes = parseAttributes(valueStr);
-    return {
-      name,
-      attributes,
-      rawLine: line,
-    };
-  }
+function parseVariant(tag: Tag): Omit<Variant, 'uri'> {
+  const attributes = tag.attributes ?? {};
+  const int = (value?: string) => (value ? parseInt(value, 10) : undefined);
 
   return {
-    name,
-    value: valueStr,
-    rawLine: line,
+    bandwidth: int(attributes.BANDWIDTH) ?? 0,
+    averageBandwidth: int(attributes['AVERAGE-BANDWIDTH']),
+    codecs: attributes.CODECS,
+    resolution: attributes.RESOLUTION,
+    frameRate: attributes['FRAME-RATE'] ? parseFloat(attributes['FRAME-RATE']) : undefined,
+    hdcpLevel: attributes['HDCP-LEVEL'],
+    audio: attributes.AUDIO,
+    video: attributes.VIDEO,
+    subtitles: attributes.SUBTITLES,
+    closedCaptions: attributes['CLOSED-CAPTIONS'],
+    programId: int(attributes['PROGRAM-ID']),
+    attributes,
+    tags: [tag],
   };
 }
 
-function hasAttributes(value: string): boolean {
-  return /[A-Z0-9\-]+=/i.test(value);
+function parseKey({ attributes = {} }: Tag): EncryptionKey {
+  return {
+    method: attributes.METHOD || 'NONE',
+    uri: attributes.URI,
+    iv: attributes.IV,
+    keyFormat: attributes.KEYFORMAT,
+    keyFormatVersions: attributes.KEYFORMATVERSIONS,
+    attributes,
+  };
 }
 
-function parseAttributes(attrStr: string): Record<string, string> {
-  const attributes: Record<string, string> = {};
-  let currentKey = '';
-  let currentValue = '';
-  let inQuotes = false;
-  let i = 0;
+function parseMap({ attributes = {} }: Tag): MediaInitSection {
+  return { uri: attributes.URI || '', byteRange: attributes.BYTERANGE, attributes };
+}
 
-  while (i < attrStr.length) {
-    const char = attrStr[i];
+function parseDateRange({ attributes = {} }: Tag): DateRange {
+  return {
+    id: attributes.ID || '',
+    classId: attributes.CLASS,
+    startDate: attributes['START-DATE'] || '',
+    endDate: attributes['END-DATE'],
+    duration: attributes.DURATION ? parseFloat(attributes.DURATION) : undefined,
+    plannedDuration: attributes['PLANNED-DURATION'] ? parseFloat(attributes['PLANNED-DURATION']) : undefined,
+    attributes,
+  };
+}
 
-    if (!currentKey) {
-      // Looking for key
-      const equalIndex = attrStr.indexOf('=', i);
-      if (equalIndex === -1) break;
-
-      currentKey = attrStr.substring(i, equalIndex).trim();
-      i = equalIndex + 1;
-      continue;
-    }
-
-    // Reading value
-    if (char === '"' && !inQuotes) {
-      inQuotes = true;
-      i++;
-      continue;
-    }
-
-    if (char === '"' && inQuotes) {
-      inQuotes = false;
-      attributes[currentKey] = currentValue;
-      currentKey = '';
-      currentValue = '';
-      i++;
-      // Skip comma and whitespace
-      while (i < attrStr.length && (attrStr[i] === ',' || attrStr[i] === ' ')) {
-        i++;
-      }
-      continue;
-    }
-
-    if (char === ',' && !inQuotes) {
-      if (currentKey) {
-        attributes[currentKey] = currentValue;
-        currentKey = '';
-        currentValue = '';
-      }
-      i++;
-      // Skip whitespace
-      while (i < attrStr.length && attrStr[i] === ' ') {
-        i++;
-      }
-      continue;
-    }
-
-    currentValue += char;
-    i++;
+function parseTag(line: string): Tag {
+  const colon = line.indexOf(':');
+  if (colon === -1) {
+    return { name: line.substring(1), rawLine: line };
   }
 
-  if (currentKey && currentValue) {
-    attributes[currentKey] = currentValue;
-  }
+  const name = line.substring(1, colon);
+  const value = line.substring(colon + 1);
 
-  return attributes;
+  // An EXTINF title is free text, so "=" in it does not make an attribute list
+  return name !== 'EXTINF' && /^\s*[A-Z0-9-]+=/i.test(value)
+    ? { name, attributes: parseAttributes(value), rawLine: line }
+    : { name, value, rawLine: line };
 }
 
-function isSegmentLevelTag(name: string): boolean {
-  return [
-    'EXT-X-KEY',
-    'EXT-X-MAP',
-    'EXT-X-PROGRAM-DATE-TIME',
-    'EXT-X-DATERANGE',
-  ].includes(name);
-}
+/** Matches NAME=value and NAME="quoted, value" pairs. */
+const ATTRIBUTE = /([A-Z0-9-]+)=("[^"]*"|[^,]*)/gi;
 
-function isVariantLevelTag(name: string): boolean {
-  return [
-    'EXT-X-I-FRAME-STREAM-INF',
-  ].includes(name);
+function parseAttributes(list: string): Record<string, string> {
+  return Object.fromEntries(
+    Array.from(list.matchAll(ATTRIBUTE), ([, name, value]) => [
+      name,
+      value.startsWith('"') ? value.slice(1, -1) : value.trim(),
+    ]),
+  );
 }
 
 // ============================================================================
@@ -408,89 +295,61 @@ export function encodeM3U8(playlist: M3U8Playlist): string {
 }
 
 // ============================================================================
-// Utility Functions
+// Creating and modifying tags
 // ============================================================================
 
-export function encodeAttributes(attributes: Record<string, string>): string {
-  return Object.entries(attributes)
-    .map(([key, value]) => {
-      // Quote values if they contain special characters or are specific types
-      if (needsQuotes(key, value)) {
-        return `${key}="${value}"`;
-      }
-      return `${key}=${value}`;
-    })
-    .join(',');
-}
+/** Attributes whose values HLS defines as quoted strings. */
+const QUOTED_ATTRIBUTES = new Set([
+  'URI', 'CODECS', 'AUDIO', 'VIDEO', 'SUBTITLES', 'CLOSED-CAPTIONS', 'NAME', 'GROUP-ID',
+  'LANGUAGE', 'ASSOC-LANGUAGE', 'INSTREAM-ID', 'CHARACTERISTICS', 'CHANNELS', 'STABLE-VARIANT-ID',
+  'BYTERANGE', 'KEYFORMAT', 'KEYFORMATVERSIONS', 'ID', 'CLASS', 'START-DATE', 'END-DATE',
+]);
 
-function needsQuotes(key: string, value: string): boolean {
-  // These attributes typically need quotes
-  const quotedAttributes = ['URI', 'CODECS', 'AUDIO', 'VIDEO', 'SUBTITLES', 'CLOSED-CAPTIONS', 'NAME', 'GROUP-ID', 'LANGUAGE', 'STABLE-VARIANT-ID', 'ID', 'CLASS', 'START-DATE', 'END-DATE'];
+function encodeAttribute(name: string, value: string): string {
+  const isEnum = name === 'CLOSED-CAPTIONS' && value === 'NONE';
+  const quoted = !isEnum && (QUOTED_ATTRIBUTES.has(name) || /[,\s":]/.test(value));
 
-  if (quotedAttributes.includes(key)) {
-    return true;
-  }
-
-  // Quote if value contains special characters
-  return /[,\s":]/.test(value);
+  return quoted ? `${name}="${value}"` : `${name}=${value}`;
 }
 
 export function createTag(name: string, value?: string, attributes?: Record<string, string>): Tag {
-  let rawLine = `#${name}`;
+  const content = attributes
+    ? Object.entries(attributes).map(([key, val]) => encodeAttribute(key, val)).join(',')
+    : value;
 
-  if (attributes) {
-    rawLine += `:${encodeAttributes(attributes)}`;
-  } else if (value !== undefined) {
-    rawLine += `:${value}`;
-  }
+  return { name, value, attributes, rawLine: content === undefined ? `#${name}` : `#${name}:${content}` };
+}
+
+/** Returns a copy of the tag with one attribute set. The others keep their original text. */
+export function withAttribute(tag: Tag, name: string, value: string): Tag {
+  const encoded = encodeAttribute(name, value);
+  const colon = tag.rawLine.indexOf(':');
+  const list = colon === -1 ? '' : tag.rawLine.substring(colon + 1);
+
+  let replaced = false;
+  const updated = list.replace(ATTRIBUTE, (pair: string, key: string) => {
+    if (key !== name) return pair;
+    replaced = true;
+    return encoded;
+  });
+  const content = replaced ? updated : [list, encoded].filter(Boolean).join(',');
 
   return {
-    name,
-    value,
-    attributes,
-    rawLine,
+    name: tag.name,
+    attributes: { ...tag.attributes, [name]: value },
+    rawLine: `#${tag.name}:${content}`,
   };
 }
 
-// ============================================================================
-// Helper Functions for Modifying Playlists
-// ============================================================================
+/** Returns a copy of the list where the named tag has this value, added at the end if missing. */
+export function withTag(tags: Tag[], name: string, value?: string): Tag[] {
+  const tag = createTag(name, value);
 
-export function updateTagAttribute(tag: Tag, key: string, value: string): Tag {
-  if (!tag.attributes) {
-    tag.attributes = {};
-  }
-
-  tag.attributes[key] = value;
-
-  // Rebuild rawLine
-  if (tag.attributes) {
-    tag.rawLine = `#${tag.name}:${encodeAttributes(tag.attributes)}`;
-  }
-
-  return tag;
+  return tags.some(t => t.name === name)
+    ? tags.map(t => (t.name === name ? tag : t))
+    : [...tags, tag];
 }
 
-export function updateTagValue(tag: Tag, value: string): Tag {
-  tag.value = value;
-  tag.rawLine = `#${tag.name}:${value}`;
-  return tag;
-}
-
-export function findTag(tags: Tag[], name: string): Tag | undefined {
-  return tags.find(tag => tag.name === name);
-}
-
-export function filterTags(tags: Tag[], name: string): Tag[] {
-  return tags.filter(tag => tag.name === name);
-}
-
-export function updateOrAddTag(manifest: M3U8Playlist, name: string, value?: string): void {
-  const tag = manifest.tags.find(t => t.name === name);
-  if (tag) {
-    tag.value = value;
-    tag.rawLine = value !== undefined ? `#${name}:${value}` : `#${name}`;
-  } else {
-    manifest.tags.push(createTag(name, value));
-  }
+export function withoutTags(tags: Tag[], ...names: string[]): Tag[] {
+  return tags.filter(tag => !names.includes(tag.name));
 }

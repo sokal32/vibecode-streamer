@@ -1,5 +1,7 @@
 # HLS VOD-to-Live Stream Converter
 
+[![Tests](https://github.com/sokal32/vibecode-streamer/actions/workflows/tests.yml/badge.svg)](https://github.com/sokal32/vibecode-streamer/actions/workflows/tests.yml)
+
 > **Note:** This project is a collaborative effort between human creativity and AI assistance. The majority of the codebase was generated and refined through neural network collaboration, demonstrating the potential of human-AI pair programming.
 
 A TypeScript application that converts HLS VOD (Video on Demand) streams into live streaming format. This tool allows you to simulate live streaming behavior from static VOD content by manipulating M3U8 playlists with proper media sequencing and discontinuity handling.
@@ -7,11 +9,12 @@ A TypeScript application that converts HLS VOD (Video on Demand) streams into li
 ## Features
 
 - **VOD-to-Live Conversion**: Transforms static VOD manifests into live streaming playlists
-- **Multi-Variant Support**: Handles master playlists with multiple quality variants
+- **Multi-Variant Support**: Handles master playlists with multiple quality variants and separate audio and subtitle tracks, kept in sync
 - **Sliding Window**: Implements proper HLS sliding window mechanism for live streams
 - **Discontinuity Handling**: Correctly manages discontinuity tags when looping content
-- **Duration Control**: Extend or limit VOD content to specific durations
-- **Manifest Caching**: Caches manifests for improved performance
+- **fMP4 and Encryption**: Repeats `EXT-X-MAP` and `EXT-X-KEY` as the window moves, and writes out implicit IVs and byte ranges, so segments stay playable in any position
+- **Duration Control**: Loop VOD content to reach a longer duration
+- **Manifest Caching**: Keeps up to 500 recently used manifests in memory and shares simultaneous downloads
 - **CORS Enabled**: Supports cross-origin requests for web players
 
 ## Test Streams
@@ -25,12 +28,13 @@ All test streams used in this repository are sourced from the [Mux test streams 
 
 ## Prerequisites
 
-- Node.js >= 18.0.0
-- npm >= 9.0.0
+- Node.js >= 22.13
 
 ## Installation
 
 ```bash
+git clone https://github.com/sokal32/vibecode-streamer.git
+cd vibecode-streamer
 npm install
 ```
 
@@ -42,7 +46,18 @@ Start the development server with auto-reload:
 npm run dev
 ```
 
-The server will start on port 3000 by default (configurable via `PORT` environment variable).
+The server will start on http://localhost:3000. To change the port or other [settings](#environment-variables), copy `.env.example` to `.env` and edit it.
+
+### Checks
+
+```bash
+npm test           # Jest
+npm run lint       # ESLint
+npm run typecheck  # TypeScript, tests included
+npm run check      # All of the above, and the build
+```
+
+CI runs them on Node 22, 24 and 26.
 
 ### Docker (development)
 
@@ -59,6 +74,8 @@ docker compose up
 | Grafana    | http://localhost:3001      |
 
 Grafana default credentials: `admin` / `admin`.
+
+Grafana opens with a ready-made **Streamer** dashboard: status, traffic, errors and latency at the top, then requests, origin and cache, and the Node.js process. It can be filtered by stream and endpoint.
 
 ## Production
 
@@ -79,8 +96,10 @@ npm start
 `docker-compose-prod.yaml` builds the app from the `Dockerfile` and runs a single optimised container (no Prometheus/Grafana):
 
 ```bash
-docker compose -f docker-compose-prod.yaml up -d
+docker compose -f docker-compose-prod.yaml up --build -d
 ```
+
+The container reports its health to Docker through [`/health`](#get-health).
 
 ## API Endpoints
 
@@ -92,9 +111,9 @@ Generate or manipulate a VOD (Video on Demand) manifest.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `stream` | string | Yes | Stream identifier (e.g., "BigBuckBunny") or full URL to HLS manifest |
-| `variant` | number | No | Variant index for quality selection. If omitted, returns master manifest |
-| `duration` | number | No | Target duration in seconds. Content will loop to fill duration if needed |
+| `stream` | string | No | Stream identifier (e.g., "BigBuckBunny") or full URL to HLS manifest, [URL-encoded](#custom-stream-urls) if it has parameters of its own. Defaults to `BigBuckBunny` |
+| `variant` | number | No | Index of the variant, counting `EXT-X-STREAM-INF` variants first and then `EXT-X-MEDIA` renditions. If omitted, returns master manifest |
+| `duration` | number | No | Target duration in seconds. A shorter VOD is looped to reach it, in whole segments; a longer one is returned as is, never cut |
 
 **Examples:**
 
@@ -105,8 +124,8 @@ curl "http://localhost:3000/vod.m3u8?stream=BigBuckBunny"
 # Get specific variant (variant 0) for BigBuckBunny
 curl "http://localhost:3000/vod.m3u8?stream=BigBuckBunny&variant=0"
 
-# Get 120-second duration VOD (will loop if original is shorter)
-curl "http://localhost:3000/vod.m3u8?stream=BigBuckBunny&variant=0&duration=120"
+# Get at least 20 minutes of video (Big Buck Bunny is shorter, so it loops)
+curl "http://localhost:3000/vod.m3u8?stream=BigBuckBunny&variant=0&duration=1200"
 
 # Use custom stream URL
 curl "http://localhost:3000/vod.m3u8?stream=https://example.com/vod/master.m3u8"
@@ -114,7 +133,7 @@ curl "http://localhost:3000/vod.m3u8?stream=https://example.com/vod/master.m3u8"
 
 **Response:**
 - Content-Type: `application/vnd.apple.mpegurl`
-- Body: M3U8 playlist with `EXT-X-ENDLIST` tag (VOD)
+- Body: the master manifest, with its links pointing back to this server; or a variant with the `EXT-X-ENDLIST` tag (VOD)
 
 ---
 
@@ -126,11 +145,12 @@ Convert a VOD stream to live streaming format with sliding window behavior.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `stream` | string | Yes | Stream identifier (e.g., "BigBuckBunny") or full URL to HLS manifest |
-| `variant` | number | No | Variant index for quality selection. If omitted, returns master manifest |
-| `start` | number | No | Stream start timestamp in milliseconds (epoch). Defaults to current time |
+| `stream` | string | No | Stream identifier (e.g., "BigBuckBunny") or full URL to HLS manifest, [URL-encoded](#custom-stream-urls) if it has parameters of its own. Defaults to `BigBuckBunny` |
+| `variant` | number | No | Index of the variant, counting `EXT-X-STREAM-INF` variants first and then `EXT-X-MEDIA` renditions. If omitted, returns master manifest |
+| `start` | number | No | Stream start timestamp in milliseconds (epoch). A master manifest defaults to the current time and passes it on to its variants; a variant requested directly defaults to the time the server started |
 | `now` | number | No | Current timestamp in milliseconds (epoch). Defaults to current time |
-| `windowSize` | number | No | Number of segments in the sliding window (default: 3) |
+| `windowSize` | number | No | Number of segments in the sliding window (default: 3). Can be longer than the VOD, which then repeats within the window |
+| `windowDuration` | number | No | Sliding window in seconds, counted from the current position, as an alternative to `windowSize`. Using both is an error |
 
 **Examples:**
 
@@ -148,13 +168,17 @@ curl "http://localhost:3000/live.m3u8?stream=BigBuckBunny&variant=0&start=${STAR
 # Custom window size (5 segments instead of default 3)
 curl "http://localhost:3000/live.m3u8?stream=BigBuckBunny&variant=0&windowSize=5"
 
+# Window of at least 30 seconds instead of a number of segments
+curl "http://localhost:3000/live.m3u8?stream=BigBuckBunny&variant=0&windowDuration=30"
+
 # Custom stream URL in live mode
 curl "http://localhost:3000/live.m3u8?stream=https://example.com/vod/master.m3u8&variant=0"
 ```
 
 **Response:**
 - Content-Type: `application/vnd.apple.mpegurl`
-- Body: M3U8 playlist with `EXT-X-MEDIA-SEQUENCE` and `EXT-X-DISCONTINUITY-SEQUENCE` tags (Live)
+- Cache-Control: `no-cache`
+- Body: the master manifest, with its links pointing back to this server; or a variant with the `EXT-X-MEDIA-SEQUENCE` and `EXT-X-DISCONTINUITY-SEQUENCE` tags (Live)
 
 **Live Stream Behavior:**
 
@@ -164,6 +188,16 @@ The live endpoint simulates a live stream by:
 3. Looping the VOD content with proper discontinuity markers
 4. Updating `EXT-X-MEDIA-SEQUENCE` to reflect the current position
 5. Omitting `EXT-X-ENDLIST` tag to indicate ongoing stream
+
+All variants and renditions loop with the length of the first variant. Audio is rarely exactly as long as video, and looping each by its own length would pull them apart a little more every time. Segments that start after that length are left out.
+
+`EXT-X-PROGRAM-DATE-TIME` and `EXT-X-DATERANGE` from the source are left out, since they would jump back with every loop.
+
+---
+
+### Errors
+
+Both manifest endpoints answer errors in plain text: `400` when a parameter is invalid, the stream is unknown or [not allowed](#custom-stream-urls), the variant doesn't exist, or the result would exceed 50,000 segments; `500` when the origin fails or sends something unusable.
 
 ---
 
@@ -198,19 +232,25 @@ curl "http://localhost:3000/metrics"
 
 #### Exposed Metrics
 
+The `stream` label is the preset name, or `custom` for any other URL. `endpoint` is `live` or `vod`, and `type` is `master` or `variant`.
+
 | Metric | Type | Labels | Description |
 |--------|------|--------|-------------|
-| `streamer_requests_total` | Counter | `stream`, `endpoint`, `type`, `result` | Total incoming manifest requests. `endpoint`: `live`\|`vod`; `type`: `master`\|`variant`; `result`: `success`\|`error` |
-| `streamer_request_duration_seconds` | Histogram | `stream`, `endpoint`, `type` | End-to-end latency of manifest request handling. Buckets: 10ms–5s |
-| `streamer_upstream_fetches_total` | Counter | `stream`, `type`, `status` | Upstream manifest fetches from origin. `status` is the HTTP status code (e.g. `200`, `404`) or `error` for network failures |
-| `streamer_upstream_fetch_duration_seconds` | Histogram | `stream`, `type` | Latency of upstream manifest downloads (cache hits excluded). Buckets: 50ms–10s |
-| `streamer_cache_hits_total` | Counter | `stream`, `type` | Manifest requests served from in-memory cache |
-| `streamer_manifest_requests_total` | Counter | `endpoint`, `type` | Manifest requests by endpoint and variant track (e.g. `type`: `master`, `variant0`, `variant1`, …) |
-| `streamer_cache_size` | Gauge | — | Number of manifest entries currently held in the in-memory cache |
+| `streamer_requests_total` | Counter | `stream`, `endpoint`, `type`, `result` | Manifest requests. `result`: `success`, `rejected` (invalid request, `400`) or `error` (the origin or the streamer failed, `500`) |
+| `streamer_request_duration_seconds` | Histogram | `stream`, `endpoint`, `type` | Time to answer a manifest request. Buckets: 0.5ms–10s |
+| `streamer_variant_requests_total` | Counter | `stream`, `endpoint`, `variant` | Successful requests for each variant, by its number. Presets only |
+| `streamer_upstream_fetches_total` | Counter | `stream`, `type`, `status` | Manifest downloads from the origin. `status`: the HTTP status (e.g. `200`, `404`), `invalid` (not a manifest), `blocked` (private address) or `error` (no answer) |
+| `streamer_upstream_fetch_duration_seconds` | Histogram | `stream`, `type` | Time to download a manifest from the origin. Buckets: 10ms–10s |
+| `streamer_cache_requests_total` | Counter | `stream`, `type`, `result` | Manifest cache lookups. `result`: `hit` or `miss` |
+| `streamer_cache_evictions_total` | Counter | — | Manifests dropped from the full cache to make room for others |
+| `streamer_cache_entries` | Gauge | — | Manifests in the cache |
+| `streamer_cache_max_entries` | Gauge | — | Manifests that fit in the cache |
 
 In addition to the custom metrics above, the standard [Node.js default metrics](https://github.com/siimon/prom-client#default-metrics) (event loop lag, GC, heap, etc.) are collected automatically.
 
 ## Usage Examples
+
+Give players the master manifest, without `variant`: a single variant has no sound when the audio is a separate track.
 
 ### Using with Video.js
 
@@ -222,7 +262,7 @@ In addition to the custom metrics above, the standard [Node.js default metrics](
 </head>
 <body>
   <video id="my-video" class="video-js" controls preload="auto" width="640" height="264">
-    <source src="http://localhost:3000/live.m3u8?stream=BigBuckBunny&variant=0" type="application/x-mpegURL">
+    <source src="http://localhost:3000/live.m3u8?stream=BigBuckBunny" type="application/x-mpegURL">
   </video>
 
   <script src="https://vjs.zencdn.net/8.10.0/video.min.js"></script>
@@ -233,18 +273,20 @@ In addition to the custom metrics above, the standard [Node.js default metrics](
 </html>
 ```
 
-> **Note:** This example uses `https://localhost` to work in browser environment, which requires SSL to be enabled. See [SSL configuration](#ssl-configuration) for setup instructions.
+> **Note:** If the page itself is served over HTTPS, the browser may block a stream over plain HTTP. See [SSL configuration](#ssl-configuration).
 
 ### Using with FFmpeg
 
 ```bash
 # Play live stream
-ffplay "http://localhost:3000/live.m3u8?stream=BigBuckBunny&variant=0"
+ffplay "http://localhost:3000/live.m3u8?stream=BigBuckBunny"
 
-# Record live stream to file
-ffmpeg -i "http://localhost:3000/live.m3u8?stream=BigBuckBunny&variant=0" \
-  -c copy output.mp4
+# Record a minute of the live stream (it never ends by itself)
+ffmpeg -i "http://localhost:3000/live.m3u8?stream=BigBuckBunny" \
+  -t 60 -c copy output.mp4
 ```
+
+> **Note:** When audio is a separate track, FFmpeg and ffplay lose the sound once the VOD loops: they read the track with the lowest timestamp first, and the restarted video always wins. Browser players handle this correctly.
 
 ## How It Works
 
@@ -252,15 +294,15 @@ ffmpeg -i "http://localhost:3000/live.m3u8?stream=BigBuckBunny&variant=0" \
 
 1. Fetches the master manifest from the source URL
 2. Optionally fetches a specific variant manifest
-3. If `duration` is specified, loops segments to reach target duration
+3. If `duration` is longer than the VOD, loops segments to reach it
 4. Adds VOD-specific tags (`EXT-X-PLAYLIST-TYPE:VOD`, `EXT-X-ENDLIST`)
-5. Returns the processed manifest
+5. Returns the processed manifest, with absolute segment URLs: players download the video straight from the origin
 
 ### Live Mode
 
 1. Fetches the VOD manifest from the source
 2. Calculates elapsed time since the `start` timestamp
-3. Determines which segments should be in the current sliding window
+3. Finds the segment playing at that time directly, however long the stream has been running
 4. Adds discontinuity tags when looping back to the beginning
 5. Sets proper `EXT-X-MEDIA-SEQUENCE` and `EXT-X-DISCONTINUITY-SEQUENCE`
 6. Removes VOD-specific tags to indicate live streaming
@@ -271,20 +313,43 @@ ffmpeg -i "http://localhost:3000/live.m3u8?stream=BigBuckBunny&variant=0" \
 ### Project Structure
 
 ```
-streamer/
+vibecode-streamer/
+├── main.ts                  # Express server: routes, parameters, errors
+├── streams.ts               # Predefined test streams
 ├── src/
-│   ├── streamer.ts      # Core streaming logic
-│   └── m3u8.ts          # M3U8 parser and encoder
-├── streams.ts           # Predefined test streams
-├── main.ts              # Express server setup
-└── package.json
+│   ├── streamer.ts          # Streamer: builds the VOD and live manifests
+│   ├── looped-vod.ts        # LoopedVod: which segments play when
+│   ├── manifest-loader.ts   # ManifestLoader: download and cache
+│   ├── segment-context.ts   # Makes segments independent of their position
+│   ├── origin-guard.ts      # Keeps downloads away from private addresses
+│   ├── m3u8.ts              # M3U8 parser and encoder
+│   └── metrics.ts           # Prometheus metrics
+└── tests/
 ```
 
 ### Key Components
 
-- **Streamer Class** ([src/streamer.ts](src/streamer.ts)) - Main logic for VOD and live conversion
-- **M3U8 Parser** ([src/m3u8.ts](src/m3u8.ts)) - Handles parsing and encoding of M3U8 playlists
-- **Express Server** ([main.ts](main.ts)) - HTTP API endpoints
+```
+main.ts ──► Streamer ──┬──► ManifestLoader ──► origin
+                       └──► LoopedVod
+```
+
+- **Streamer** ([src/streamer.ts](src/streamer.ts)) - Combines the other two: loads a manifest, asks for the segments, and writes the master, VOD or live manifest
+- **LoopedVod** ([src/looped-vod.ts](src/looped-vod.ts)) - The VOD as an endless tape. Pure calculation without network, clock or HTTP: a time goes in; segments and sequence numbers come out
+- **ManifestLoader** ([src/manifest-loader.ts](src/manifest-loader.ts)) - Finds variants, downloads manifests, makes their URIs absolute and caches them
+- **M3U8 Parser** ([src/m3u8.ts](src/m3u8.ts)) - Parses and encodes manifests, keeping the original text of every tag it doesn't change
+
+### Custom Stream URLs
+
+`stream` accepts any public HLS URL, not only the presets: a master playlist, or a media playlist on its own. If the URL has parameters, encode it, or everything after its first `&` will be lost:
+
+```bash
+curl -G "http://localhost:3000/live.m3u8" --data-urlencode "stream=https://example.com/master.m3u8?token=a&expires=b"
+```
+
+The server refuses private addresses (localhost, the local network, cloud metadata), including names and redirects that lead there, so nobody can use it to reach what only the server can. It returns playlists only, never other content.
+
+To test with a stream on your own machine, set `ALLOW_PRIVATE_ORIGINS=1`.
 
 ## Environment Variables
 
@@ -295,32 +360,37 @@ streamer/
 | `SSL_KEY_PATH` | Path to the private key file | `cert/key.pem` |
 | `SSL_CERT_PATH` | Path to the certificate file | `cert/cert.pem` |
 | `SSL_PASSPHRASE` | Passphrase for the private key (if set during generation) | _(none)_ |
+| `ALLOW_PRIVATE_ORIGINS` | Any non-empty value allows streams from localhost and the local network. For development only | _(empty)_ |
 
 ### SSL Configuration
 
-Browsers require HTTPS to play HLS streams. In production, TLS is typically terminated at a reverse proxy (e.g. nginx with Let's Encrypt), which is why the Docker Compose setup runs with `SSL=` (disabled).
+Playing from a page on `http://localhost` works without SSL. A page served over HTTPS needs the stream over HTTPS too. In production, TLS is typically terminated at a reverse proxy (e.g. nginx with Let's Encrypt), which is why the Docker Compose setup runs with `SSL=` (disabled).
 
-For **local development**, enable SSL in your `.env`:
+To use HTTPS in **local development**, generate a self-signed certificate:
+
+```bash
+mkdir -p cert && openssl req -x509 -newkey rsa:4096 -nodes -subj "/CN=localhost" \
+  -keyout cert/key.pem -out cert/cert.pem -sha256 -days 365
+```
+
+Then enable SSL in your `.env`:
 
 ```env
 SSL=1
 # Optional — override defaults:
 # SSL_KEY_PATH=cert/key.pem
 # SSL_CERT_PATH=cert/cert.pem
-# SSL_PASSPHRASE=your-passphrase
+# SSL_PASSPHRASE=your-passphrase   (only for an encrypted key)
 ```
 
-You can use your own certificate or generate a self-signed one:
-
-```bash
-mkdir -p cert && openssl req -x509 -newkey rsa:4096 \
-  -keyout cert/key.pem -out cert/cert.pem -sha256 -days 365
-```
+The browser will warn about a self-signed certificate: open https://localhost:3000/health once and accept it.
 
 ## Limitations
 
-- Caching is in-memory only (will not persist across restarts)
-- No authentication or rate limiting included
+- Caching is in-memory only (will not persist across restarts), and entries don't expire: a source that changes is not downloaded again while cached
+- Video.js can skip or pause where the VOD loops if the audio is a separate fMP4 track that ends later than the video. hls.js plays such streams correctly
+- No authentication or rate limiting included: on a public server, add them in a reverse proxy
+- `/metrics` is open to anyone who can reach the server: on a public one, block it in the reverse proxy
 
 ## Contributing
 
@@ -328,9 +398,9 @@ This project demonstrates AI-assisted development. Contributions are welcome to 
 
 ## License
 
-CC-BY-4.0
+[MIT](LICENSE)
 
 ## Credits
 
 - Test streams provided by [Mux](https://mux.com/) - https://test-streams.mux.dev/
-- Developed through collaborative effort between human direction and AI code generation (`claude-opus-4-6`)
+- Developed through collaborative effort between human direction and AI code generation (Claude)

@@ -8,3 +8,12 @@ npm-debug.log
 .vscode
 .idea
 *.md
+.claude
+.github
+cert
+coverage
+grafana
+tests
+eslint.config.mjs
+jest.config.js
+*.pem

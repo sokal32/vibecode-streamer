@@ -1,8 +1,6 @@
-version: '3.8'
-
 services:
   streamer:
-    image: node:20-alpine
+    image: node:26-alpine
     container_name: streamer
     working_dir: /app
     volumes:
@@ -10,7 +8,9 @@ services:
       - /app/node_modules
     ports:
       - "3000:3000"
+    # Plain HTTP, which is also what prometheus.yml expects
     environment:
+      - SSL=
       - NODE_ENV=development
     command: sh -c "npm install && npm run dev"
 
