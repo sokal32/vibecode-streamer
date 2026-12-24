@@ -4,7 +4,25 @@
 
 > **Note:** This project is a collaborative effort between human creativity and AI assistance. The majority of the codebase was generated and refined through neural network collaboration, demonstrating the potential of human-AI pair programming.
 
-A TypeScript application that converts HLS VOD (Video on Demand) streams into live streaming format. This tool allows you to simulate live streaming behavior from static VOD content by manipulating M3U8 playlists with proper media sequencing and discontinuity handling.
+Turns any HLS video into a live stream that never ends. Give it the URL of a VOD (Video on Demand) playlist, and it answers with a live one: the video plays as if it were on air, and starts over when it ends.
+
+Use it to test players, ad insertion or monitoring against a live stream without running an encoder. It only rewrites M3U8 playlists: players download the video straight from its origin, so the server stays light.
+
+## Quick Start
+
+```bash
+git clone https://github.com/sokal32/vibecode-streamer.git
+cd vibecode-streamer
+npm install
+npm run dev
+```
+
+Then open one of these in an HLS player, such as Safari or VLC:
+
+```
+http://localhost:3000/live.m3u8?stream=BigBuckBunny
+http://localhost:3000/live.m3u8?stream=https://example.com/your/master.m3u8
+```
 
 ## Features
 
@@ -16,6 +34,7 @@ A TypeScript application that converts HLS VOD (Video on Demand) streams into li
 - **Duration Control**: Loop VOD content to reach a longer duration
 - **Manifest Caching**: Keeps up to 500 recently used manifests in memory and shares simultaneous downloads
 - **CORS Enabled**: Supports cross-origin requests for web players
+- **Monitoring**: Exposes Prometheus metrics and comes with a Grafana dashboard
 
 ## Test Streams
 
@@ -29,14 +48,6 @@ All test streams used in this repository are sourced from the [Mux test streams 
 ## Prerequisites
 
 - Node.js >= 22.13
-
-## Installation
-
-```bash
-git clone https://github.com/sokal32/vibecode-streamer.git
-cd vibecode-streamer
-npm install
-```
 
 ## Development
 
@@ -76,6 +87,8 @@ docker compose up
 Grafana default credentials: `admin` / `admin`.
 
 Grafana opens with a ready-made **Streamer** dashboard: status, traffic, errors and latency at the top, then requests, origin and cache, and the Node.js process. It can be filtered by stream and endpoint.
+
+![Grafana dashboard with request rates, errors, latency and cache hit ratio](docs/grafana-dashboard.jpg)
 
 ## Production
 
