@@ -2,6 +2,8 @@
 
 [![Tests](https://github.com/sokal32/vibecode-streamer/actions/workflows/tests.yml/badge.svg)](https://github.com/sokal32/vibecode-streamer/actions/workflows/tests.yml)
 
+**[Documentation and live demo](https://sokal32.github.io/vibecode-streamer/)**
+
 > **Note:** This project is a collaborative effort between human creativity and AI assistance. The majority of the codebase was generated and refined through neural network collaboration, demonstrating the potential of human-AI pair programming.
 
 Turns any HLS video into a live stream that never ends. Give it the URL of a VOD (Video on Demand) playlist, and it answers with a live one: the video plays as if it were on air, and starts over when it ends.

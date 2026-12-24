@@ -12,6 +12,7 @@ npm-debug.log
 .github
 cert
 coverage
+docs
 grafana
 tests
 eslint.config.mjs
