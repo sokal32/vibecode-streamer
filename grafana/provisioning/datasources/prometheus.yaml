@@ -6,3 +6,6 @@ datasources:
     url: http://prometheus:9090
     isDefault: true
     editable: false
+    jsonData:
+      # Same as scrape_interval in prometheus.yml; Grafana derives $__rate_interval from it
+      timeInterval: 15s

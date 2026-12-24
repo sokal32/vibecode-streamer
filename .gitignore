@@ -3,6 +3,7 @@ node_modules/
 
 # Build output
 dist/
+coverage/
 
 # Environment variables
 .env
@@ -32,3 +33,6 @@ yarn-error.log*
 
 # HTTPS cert
 cert/
+
+# Personal Claude Code settings
+.claude/settings.local.json

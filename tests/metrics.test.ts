@@ -1,188 +1,109 @@
-import { describe, expect, test, beforeEach } from '@jest/globals';
-import { Streamer } from '../src/streamer';
+import axios from 'axios';
+import { ManifestLoader } from '../src/manifest-loader';
 import {
-  register,
-  cacheHitsTotal,
-  upstreamFetchesTotal,
-  cacheSize,
-  upstreamFetchDuration,
+  cacheEntries, cacheEvictionsTotal, cacheMaxEntries, cacheRequestsTotal, register, upstreamFetchDuration, upstreamFetchesTotal,
 } from '../src/metrics';
+import { lines, media, mockOrigin } from './helpers';
 
 jest.mock('axios');
 
-const mockMasterManifest = `#EXTM3U
-#EXT-X-VERSION:3
-#EXT-X-STREAM-INF:BANDWIDTH=5000000
-variant-0.m3u8`;
+const MASTER = 'https://example.com/master.m3u8';
+const playlists = {
+  [MASTER]: lines('#EXT-X-STREAM-INF:BANDWIDTH=1', 'v0.m3u8'),
+  'https://example.com/v0.m3u8': media(2),
+};
 
-const mockVariantManifest = `#EXTM3U
-#EXT-X-VERSION:3
-#EXT-X-TARGETDURATION:10
-#EXTINF:10.0
-segment-0.ts
-#EXTINF:10.0
-segment-1.ts`;
+type Metric = { get(): Promise<{ values: { value: number; labels: object; metricName?: string }[] }> };
 
-// Find the value matching a label set, optionally filtering by metricName suffix (e.g. '_count')
-async function getMetricValue(
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  metric: { get(): Promise<{ values: any[] }> },
-  labels: Record<string, string>,
-  metricNameSuffix?: string,
-): Promise<number> {
-  const data = await metric.get();
-  const match = data.values.find(
-    (v: { labels: Record<string, string>; value: number; metricName?: string }) =>
-      Object.entries(labels).every(([k, val]) => v.labels[k] === val) &&
-      (!metricNameSuffix || v.metricName?.endsWith(metricNameSuffix)),
-  );
-  return match?.value ?? 0;
+/** Non-zero values of a metric, as [labels, value] pairs. */
+async function read(metric: Metric, name?: string) {
+  const { values } = await metric.get();
+  return values
+    .filter(entry => entry.value !== 0 && (!name || entry.metricName === name))
+    .map(({ labels, value }) => [labels, value]);
 }
 
-describe('Metrics', () => {
-  let streamer: Streamer;
+describe('origin metrics', () => {
+  let loader: ManifestLoader;
+  let get: ReturnType<typeof mockOrigin>;
 
   beforeEach(() => {
-    streamer = new Streamer();
-    jest.clearAllMocks();
     register.resetMetrics();
-    // Default: isAxiosError returns false (plain network error, no HTTP status)
-    const axios = require('axios');
-    axios.isAxiosError = jest.fn().mockReturnValue(false);
+    get = mockOrigin(playlists);
+    jest.mocked(axios.isAxiosError).mockReturnValue(false);
+    loader = new ManifestLoader();
   });
 
-  test('increments upstreamFetchesTotal with status "200" on a successful fetch', async () => {
-    const axios = require('axios');
-    axios.get.mockResolvedValue({ status: 200, data: mockMasterManifest });
+  it('count master and variant downloads separately', async () => {
+    await loader.load(MASTER, 0);
 
-    await streamer.makeVOD('https://example.com/master.m3u8');
-
-    const value = await getMetricValue(upstreamFetchesTotal, {
-      stream: 'https://example.com/master.m3u8',
-      type: 'master',
-      status: '200',
-    });
-    expect(value).toBe(1);
+    expect(await read(upstreamFetchesTotal)).toEqual([
+      [{ stream: 'custom', type: 'master', status: '200' }, 1],
+      [{ stream: 'custom', type: 'variant', status: '200' }, 1],
+    ]);
+    expect(await read(cacheEntries)).toEqual([[{}, 2]]);
   });
 
-  test('increments upstreamFetchesTotal with status "error" on a network failure', async () => {
-    const axios = require('axios');
-    axios.get.mockRejectedValue(new Error('Network error'));
-
-    await expect(streamer.makeVOD('https://example.com/master.m3u8')).rejects.toThrow();
-
-    const value = await getMetricValue(upstreamFetchesTotal, {
-      stream: 'https://example.com/master.m3u8',
-      type: 'master',
-      status: 'error',
-    });
-    expect(value).toBe(1);
+  it('use the names of presets', async () => {
+    get.mockResolvedValue({ status: 200, data: playlists[MASTER] });
+    await loader.load('ARTEChina');
+    expect(await read(upstreamFetchesTotal)).toEqual([[{ stream: 'ARTEChina', type: 'master', status: '200' }, 1]]);
   });
 
-  test('records HTTP error status code in upstreamFetchesTotal', async () => {
-    const axios = require('axios');
-    const err = Object.assign(new Error('Not Found'), { response: { status: 404 } });
-    axios.get.mockRejectedValue(err);
-    axios.isAxiosError = jest.fn().mockReturnValue(true);
+  it('count every cache lookup as a hit or a miss', async () => {
+    await loader.load(MASTER, 0);
+    await loader.load(MASTER, 0);
+    await loader.load(MASTER);
 
-    await expect(streamer.makeVOD('https://example.com/master.m3u8')).rejects.toThrow();
-
-    const value = await getMetricValue(upstreamFetchesTotal, {
-      stream: 'https://example.com/master.m3u8',
-      type: 'master',
-      status: '404',
-    });
-    expect(value).toBe(1);
+    expect(await read(cacheRequestsTotal)).toEqual(expect.arrayContaining([
+      [{ stream: 'custom', type: 'variant', result: 'miss' }, 1],
+      [{ stream: 'custom', type: 'master', result: 'miss' }, 1],
+      [{ stream: 'custom', type: 'variant', result: 'hit' }, 1],
+      [{ stream: 'custom', type: 'master', result: 'hit' }, 1],
+    ]));
   });
 
-  test('records separate upstreamFetchesTotal entries for master and variant downloads', async () => {
-    const axios = require('axios');
-    axios.get
-      .mockResolvedValueOnce({ status: 200, data: mockMasterManifest })
-      .mockResolvedValueOnce({ status: 200, data: mockVariantManifest });
+  it('show how full the cache is and what it drops', async () => {
+    loader = new ManifestLoader({ maxEntries: 1 });
+    await loader.load(MASTER, 0);
 
-    await streamer.makeVOD('https://example.com/master.m3u8', 0);
-
-    const masterFetches = await getMetricValue(upstreamFetchesTotal, {
-      stream: 'https://example.com/master.m3u8',
-      type: 'master',
-      status: '200',
-    });
-    const variantFetches = await getMetricValue(upstreamFetchesTotal, {
-      stream: 'https://example.com/master.m3u8',
-      type: 'variant',
-      status: '200',
-    });
-
-    expect(masterFetches).toBe(1);
-    expect(variantFetches).toBe(1);
+    expect(await read(cacheMaxEntries)).toEqual([[{}, 1]]);
+    expect(await read(cacheEntries)).toEqual([[{}, 1]]);
+    expect(await read(cacheEvictionsTotal)).toEqual([[{}, 1]]);
   });
 
-  test('increments cacheHitsTotal when a manifest is served from cache', async () => {
-    const axios = require('axios');
-    axios.get.mockResolvedValue({ status: 200, data: mockMasterManifest });
+  it('tell unusable answers and blocked addresses from failures of the origin', async () => {
+    get.mockResolvedValueOnce({ status: 200, data: '<html>' });
+    await expect(loader.load(MASTER)).rejects.toThrow('Invalid manifest content');
+    await expect(loader.load('http://127.0.0.1/a.m3u8')).rejects.toThrow('not allowed');
 
-    // First call populates the cache; second call is a cache hit
-    await streamer.makeVOD('https://example.com/master.m3u8');
-    await streamer.makeVOD('https://example.com/master.m3u8');
-
-    const value = await getMetricValue(cacheHitsTotal, {
-      stream: 'https://example.com/master.m3u8',
-      type: 'master',
-    });
-    expect(value).toBe(1);
+    expect(await read(upstreamFetchesTotal)).toEqual([
+      [{ stream: 'custom', type: 'master', status: 'invalid' }, 1],
+      [{ stream: 'custom', type: 'master', status: 'blocked' }, 1],
+    ]);
   });
 
-  test('cacheHitsTotal is not incremented on the first (cold) fetch', async () => {
-    const axios = require('axios');
-    axios.get.mockResolvedValue({ status: 200, data: mockMasterManifest });
+  it('record the HTTP status of a failure, or "error" without one', async () => {
+    get.mockRejectedValueOnce(new Error('Network error'));
+    await expect(loader.load(MASTER)).rejects.toThrow('Network error');
 
-    await streamer.makeVOD('https://example.com/master.m3u8');
+    jest.mocked(axios.isAxiosError).mockReturnValue(true);
+    get.mockRejectedValueOnce(Object.assign(new Error('Not Found'), { response: { status: 404 } }));
+    await expect(loader.load(MASTER)).rejects.toThrow('Not Found');
 
-    const value = await getMetricValue(cacheHitsTotal, {
-      stream: 'https://example.com/master.m3u8',
-      type: 'master',
-    });
-    expect(value).toBe(0);
+    expect(await read(upstreamFetchesTotal)).toEqual([
+      [{ stream: 'custom', type: 'master', status: 'error' }, 1],
+      [{ stream: 'custom', type: 'master', status: '404' }, 1],
+    ]);
+    expect(await read(cacheEntries)).toEqual([]);
   });
 
-  test('sets cacheSize gauge to 2 after fetching master and variant manifests', async () => {
-    const axios = require('axios');
-    axios.get
-      .mockResolvedValueOnce({ status: 200, data: mockMasterManifest })
-      .mockResolvedValueOnce({ status: 200, data: mockVariantManifest });
+  it('time every download, failed ones included', async () => {
+    get.mockRejectedValueOnce(new Error('Network error'));
+    await expect(loader.load(MASTER)).rejects.toThrow();
+    await loader.load(MASTER);
 
-    await streamer.makeVOD('https://example.com/master.m3u8', 0);
-
-    const data = await cacheSize.get();
-    expect(data.values[0]?.value).toBe(2);
-  });
-
-  test('records an upstreamFetchDuration observation for each upstream download', async () => {
-    const axios = require('axios');
-    axios.get.mockResolvedValue({ status: 200, data: mockMasterManifest });
-
-    await streamer.makeVOD('https://example.com/master.m3u8');
-
-    const count = await getMetricValue(
-      upstreamFetchDuration,
-      { stream: 'https://example.com/master.m3u8', type: 'master' },
-      '_count',
-    );
-    expect(count).toBe(1);
-  });
-
-  test('records upstreamFetchDuration even when the fetch fails', async () => {
-    const axios = require('axios');
-    axios.get.mockRejectedValue(new Error('Network error'));
-
-    await expect(streamer.makeVOD('https://example.com/master.m3u8')).rejects.toThrow();
-
-    const count = await getMetricValue(
-      upstreamFetchDuration,
-      { stream: 'https://example.com/master.m3u8', type: 'master' },
-      '_count',
-    );
-    expect(count).toBe(1);
+    expect(await read(upstreamFetchDuration, 'streamer_upstream_fetch_duration_seconds_count'))
+      .toEqual([[{ stream: 'custom', type: 'master' }, 2]]);
   });
 });
