@@ -1,0 +1,706 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VOD player test</title>
+<style>
+  :root {
+    color-scheme: light;
+    --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink-2: #666666;
+    --grid: #e7e7e7; --axis: #c2c2c2;
+    --blue: #257de0; --orange: #f47230; --aqua: #00b894; --yellow: #f2a600; --violet: #6a4ce2;
+    --bad: #c42b2c; --warn: #8a5a00;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c;
+      --grid: #303030; --axis: #474747;
+      --blue: #338ced; --orange: #e76624; --aqua: #00a888; --yellow: #d28e05; --violet: #9887ef;
+      --bad: #f07576; --warn: #fbb315;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0 auto; max-width: 1240px; padding: 20px; background: var(--page); color: var(--ink);
+    font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  .card { background: var(--surface); border: 1px solid var(--grid); border-radius: 8px; padding: 14px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; margin-bottom: 14px; }
+  .bar label { display: grid; gap: 4px; color: var(--ink-2); font-size: 12px; }
+  input, select, button { font: inherit; height: 34px; padding: 0 10px; border: 1px solid var(--axis);
+    border-radius: 6px; background: var(--surface); color: var(--ink); }
+  input[type=checkbox] { height: auto; margin: 0; }
+  button { cursor: pointer; }
+  button:hover { border-color: var(--ink-2); }
+  button.main { background: #2370cd; border-color: #2370cd; color: #fff; }
+  button:disabled { opacity: .5; cursor: default; }
+  :focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+  #custom { width: 340px; max-width: 100%; }
+  #duration { width: 110px; }
+  .sep { width: 1px; height: 34px; background: var(--grid); }
+  .top { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(260px, 1fr); gap: 14px; }
+  video { display: block; width: 100%; aspect-ratio: 16 / 9; background: #000; border-radius: 8px; }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 7px 16px; margin: 0; align-content: start; }
+  dt { color: var(--ink-2); }
+  dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  #timeline { height: 40px; margin-top: 14px; cursor: pointer; }
+  .charts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin: 14px 0; }
+  h2 { font-size: 14px; margin: 0; }
+  .legend { display: flex; flex-wrap: wrap; gap: 2px 14px; margin: 4px 0 8px; color: var(--ink-2); font-size: 12px; }
+  .legend i { display: inline-block; width: 14px; height: 2px; vertical-align: middle; margin-right: 5px; }
+  .legend b { color: var(--ink); font-variant-numeric: tabular-nums; }
+  canvas { display: block; width: 100%; height: 170px; }
+  .logbar { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin-bottom: 10px; }
+  .logbar h2 { margin-right: auto; }
+  .logbar label { display: flex; gap: 5px; align-items: center; }
+  .logbar button { height: 28px; }
+  #log { height: 300px; overflow: auto; font: 12px/1.6 ui-monospace, Menlo, monospace; }
+  #log div { display: grid; grid-template-columns: 92px 70px 1fr; gap: 8px; overflow-wrap: anywhere; }
+  #log span { color: var(--ink-2); }
+  #log .warn { color: var(--warn); }
+  #log .error { color: var(--bad); }
+  #log .loop { font-weight: 700; }
+  #log.no-playlist .playlist, #log.no-segment .segment, #log.no-player .player { display: none; }
+  #tip { position: fixed; z-index: 1; pointer-events: none; padding: 7px 10px; font-size: 12px; white-space: pre;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, .18); font-variant-numeric: tabular-nums; }
+  [hidden] { display: none !important; }
+  @media (max-width: 860px) { .top, .charts { grid-template-columns: minmax(0, 1fr); } }
+</style>
+</head>
+<body>
+
+<form class="bar" id="form">
+  <label>Stream <select id="stream"></select></label>
+  <label id="customField" hidden>Playlist URL <input id="custom" type="url" placeholder="https://…/master.m3u8"></label>
+  <label>Duration, s <input id="duration" type="number" min="1" step="any" placeholder="source"></label>
+  <button class="main">Start</button>
+  <button type="button" data-times="2" disabled>Source ×2</button>
+  <button type="button" data-times="3" disabled>Source ×3</button>
+  <span class="sep"></span>
+  <button type="button" id="loopBtn" disabled>Go to 10 s before the next loop</button>
+  <button type="button" id="endBtn" disabled>Go to 10 s before the end</button>
+</form>
+
+<div class="top">
+  <video id="video" controls muted autoplay playsinline></video>
+  <dl class="card" id="stats"></dl>
+</div>
+
+<canvas id="timeline" title="Click to seek. Blue: buffered" aria-hidden="true"></canvas>
+
+<div class="charts" id="charts"></div>
+
+<section class="card">
+  <div class="logbar">
+    <h2>Log</h2>
+    <label><input type="checkbox" data-kind="playlist" checked> Playlists</label>
+    <label><input type="checkbox" data-kind="segment" checked> Segments</label>
+    <label><input type="checkbox" data-kind="player" checked> Player</label>
+    <button type="button" id="copy">Copy</button>
+    <button type="button" id="clear">Clear</button>
+  </div>
+  <div id="log" tabindex="0" role="log" aria-live="off" aria-label="Playback log"></div>
+</section>
+<div class="card" id="tip" hidden></div>
+
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1.7.5/dist/hls.min.js"></script>
+<script>
+const SERVER = 'http://localhost:3000';
+// Keep in sync with streams.ts: a page opened from disk can't read that file
+const STREAMS = ['BigBuckBunny', 'ARTEChina', 'DKTurntable', 'TearsOfSteal'];
+
+const HISTORY = 120_000; // ms shown in the charts
+const SAMPLE_EVERY = 500; // ms
+const MAX_LOG = 1000;
+
+const $ = id => document.getElementById(id);
+const video = $('video');
+
+/* ---------- Session: one stream with one duration ---------- */
+
+let session; // { stream, duration, sources, stalls }
+let player; // { hls, frag, buffers, level, details, ... }
+
+function start() {
+  const custom = $('stream').value === '';
+  const stream = custom ? $('custom').value.trim() : $('stream').value;
+  if (!stream) return $('custom').focus();
+
+  // The source lengths stay valid while the stream is the same
+  const sources = session?.stream === stream ? session.sources : new Map();
+  session = { stream, duration: Number($('duration').value) || undefined, sources, stalls: 0 };
+  samples.length = markers.length = 0;
+  log('player', `Start ${stream}, ${session.duration ? `duration ${session.duration} s` : 'source duration'}`);
+  startPlayer();
+}
+
+function multiply(times) {
+  // Rounded down: a fraction more than whole loops would add another segment
+  $('duration').value = Math.floor(player.source.duration * times * 1000) / 1000;
+  start();
+}
+
+/* ---------- Player ---------- */
+
+function startPlayer() {
+  player?.hls.destroy();
+
+  const hls = new Hls();
+  const own = player = { hls, buffers: {}, recovered: 0, played: false };
+  const on = (event, handler) => hls.on(event, (_name, data) => { if (player === own) handler(data); });
+  const E = Hls.Events;
+
+  on(E.MANIFEST_PARSED, ({ levels }) => {
+    log('playlist', `Master: ${levels.length} variant(s): ${levels.map(levelName).join(', ')}`);
+    video.play().catch(() => log('player', 'Autoplay is blocked: press Play in the video', 'warn'));
+  });
+
+  on(E.LEVEL_LOADED, ({ level, details }) => {
+    own.details = details;
+    log('playlist', `Playlist ${levelName(hls.levels[level])}: ${details.fragments.length} segments, `
+      + `${details.totalduration.toFixed(1)} s, ${details.endCC - details.startCC} discontinuities`);
+    if (details.live) log('playlist', 'No EXT-X-ENDLIST: this is not a VOD', 'warn');
+    loadSource(variantOf(hls, level)).catch(error => log('playlist', `Can't read the source length: ${error.message}`, 'warn'));
+  });
+
+  on(E.LEVEL_SWITCHED, ({ level }) => {
+    own.level = hls.levels[level];
+    log('player', `Quality: ${levelName(own.level)}`);
+  });
+
+  on(E.FRAG_BUFFERED, ({ frag, stats }) => {
+    if (frag.sn === 'initSegment') return;
+    own.loadTime = Math.max(1, stats.loading.end - stats.loading.start);
+    log('segment', `Loaded ${frag.type} segment ${frag.sn}: ${frag.duration.toFixed(1)} s, `
+      + `${(stats.total / 1024).toFixed(0)} KB in ${own.loadTime.toFixed(0)} ms`);
+  });
+
+  on(E.FRAG_CHANGED, ({ frag }) => {
+    own.frag = frag;
+    checkLoop();
+  });
+
+  // The buffers themselves: audio and video can run out separately
+  on(E.BUFFER_CREATED, ({ tracks }) => {
+    for (const [type, track] of Object.entries(tracks)) own.buffers[type] = track.buffer;
+  });
+
+  on(E.BUFFER_EOS, () => log('player', 'Everything up to the end is buffered'));
+
+  on(E.ERROR, data => {
+    const status = data.response?.code;
+    const answer = status && data.networkDetails?.responseText?.slice(0, 200); // the server explains itself in text
+    const reason = status ? ` (HTTP ${status}${answer ? `: ${answer}` : ''})` : data.error ? ` (${data.error.message})` : '';
+    log('player', `${data.fatal ? 'Fatal: ' : ''}${data.details}${reason}`, data.fatal ? 'error' : 'warn');
+    if (!data.fatal) return;
+
+    if (data.type === Hls.ErrorTypes.MEDIA_ERROR && own.recovered++ < 2) {
+      log('player', 'Trying to recover', 'warn');
+      hls.recoverMediaError();
+    } else {
+      own.failed = true;
+      if (!own.details && !status) log('player', `No playlist from ${SERVER}. Is "npm run dev" running?`, 'error');
+    }
+  });
+
+  const { stream, duration } = session;
+  hls.loadSource(`${SERVER}/vod.m3u8?${new URLSearchParams({ stream, ...(duration && { duration }) })}`);
+  hls.attachMedia(video);
+  updateButtons();
+}
+
+/** hls.js sorts variants by bitrate, so its level number is not the server's variant number. */
+function variantOf(hls, level) {
+  return new URL(hls.levels[level].url[0]).searchParams.get('variant');
+}
+
+/** The playlist without `duration`: comparing with it shows where the loops are. */
+async function loadSource(variant) {
+  const { sources, stream } = session;
+  const own = player;
+
+  const load = number => {
+    if (!sources.has(number)) {
+      const request = (async () => {
+        const query = new URLSearchParams({ stream, ...(number !== null && { variant: number }) });
+        const response = await fetch(`${SERVER}/vod.m3u8?${query}`);
+        if (!response.ok) throw new Error(await response.text());
+        const starts = [];
+        let duration = 0;
+        for (const [, length] of (await response.text()).matchAll(/^#EXTINF:([\d.]+)/gm)) {
+          starts.push(duration);
+          duration += Number(length);
+        }
+        if (!duration) throw new Error('no segments');
+        return { starts, duration };
+      })();
+      sources.set(number, request);
+      request.catch(() => sources.delete(number));
+    }
+    return sources.get(number);
+  };
+
+  const [source, first] = await Promise.all([load(variant), load(variant === null ? null : '0')]);
+  if (player !== own) return;
+
+  // Like the server: all variants loop with the length of the first one
+  const starts = source.starts.filter((start, i) => i === 0 || start < first.duration - 0.001);
+  const isFirst = !own.source;
+  own.source = { duration: first.duration };
+  (own.byVariant ??= {})[variant] = { starts, all: source.starts.length };
+
+  if (isFirst) {
+    const { duration } = session;
+    if (duration && duration <= first.duration) {
+      log('playlist', `The source is ${first.duration.toFixed(1)} s: a shorter duration doesn't cut it`, 'warn');
+    } else {
+      const total = own.details.totalduration;
+      log('playlist', `Source ${first.duration.toFixed(1)} s, result ${total.toFixed(1)} s: ${(total / first.duration).toFixed(2)} loops`);
+    }
+  }
+  checkLoop();
+  updateButtons();
+}
+
+/** Segments in one loop of a playlist, or Infinity if it doesn't loop. */
+function loopLength(level) {
+  const variant = player.byVariant?.[variantOf(player.hls, level)];
+  const count = player.hls.levels[level].details?.fragments.length;
+  if (!variant || !count) return undefined;
+  return count > variant.all || player.details.totalduration > player.source.duration + 0.5 ? variant.starts.length : Infinity;
+}
+
+/** Where every loop starts on the player's timeline. */
+function loopStarts() {
+  const level = player?.frag?.level ?? player?.hls.loadLevel;
+  const details = player?.hls.levels?.[level]?.details;
+  const length = details && loopLength(level);
+  if (!length) return [];
+  return details.fragments.filter((_frag, i) => i % length === 0).map(frag => frag.start);
+}
+
+function playhead() {
+  const starts = loopStarts();
+  if (!starts.length || !player.played) return undefined;
+  const loop = Math.max(0, starts.findLastIndex(start => start <= video.currentTime + 0.05));
+  return { loop, loops: starts.length, position: Math.max(0, video.currentTime - starts[loop]), next: starts[loop + 1] };
+}
+
+function checkLoop() {
+  const head = playhead();
+  if (!head) return;
+  if (player.loop !== undefined && head.loop !== player.loop) {
+    mark(`loop ${head.loop + 1}`);
+    log('player', `Loop ${head.loop + 1} of ${head.loops} at segment ${player.frag.sn}, ${clock(video.currentTime)}`, 'loop');
+  }
+  player.loop = head.loop;
+}
+
+function goTo(time) {
+  video.currentTime = Math.max(0, time);
+  video.play().catch(() => {});
+}
+
+video.addEventListener('playing', () => {
+  if (!player) return;
+  if (player.stalledAt) {
+    log('player', `Playing again after ${((Date.now() - player.stalledAt) / 1000).toFixed(1)} s`);
+  } else if (!player.played) {
+    log('player', `Playing, first frame after ${((Date.now() - player.attachedAt) / 1000).toFixed(1)} s`);
+  }
+  player.played = true;
+  player.stalledAt = undefined;
+});
+video.addEventListener('loadstart', () => { if (player) player.attachedAt ??= Date.now(); });
+video.addEventListener('waiting', () => {
+  if (!player?.played || player.stalledAt || player.seekAt || video.seeking) return;
+  player.stalledAt = Date.now();
+  session.stalls++;
+  mark('stall');
+  log('player', 'Stalled: waiting for data', 'warn');
+});
+video.addEventListener('seeking', () => {
+  if (!player?.played) return;
+  if (!player.seekAt) mark('seek');
+  player.seekAt ??= Date.now();
+});
+video.addEventListener('seeked', () => {
+  if (!player?.seekAt) return;
+  log('player', `Seek to ${clock(video.currentTime)} took ${((Date.now() - player.seekAt) / 1000).toFixed(2)} s`);
+  player.seekAt = undefined;
+});
+video.addEventListener('pause', () => { if (player?.played && !video.ended) log('player', 'Paused'); });
+video.addEventListener('ended', () => {
+  mark('end');
+  log('player', `Ended at ${video.currentTime.toFixed(1)} s of ${video.duration.toFixed(1)} s`, 'loop');
+});
+
+/* ---------- Samples and stats ---------- */
+
+const samples = [];
+const markers = [];
+const mark = label => markers.push({ t: Date.now(), label });
+
+/** Seconds buffered from the playhead on, stepping over the tiny gaps that players skip. */
+function bufferAhead(buffer) {
+  try {
+    let end = video.currentTime;
+    for (let i = 0; i < buffer.buffered.length; i++) {
+      if (buffer.buffered.start(i) <= end + 0.3 && buffer.buffered.end(i) > end) end = buffer.buffered.end(i);
+    }
+    return end - video.currentTime;
+  } catch {
+    return undefined; // removed from the player already
+  }
+}
+
+function sample() {
+  if (!session) return;
+  const t = Date.now();
+  const { hls, buffers, level, details, failed, loadTime, played, stalledAt, source } = player;
+  const head = playhead();
+  const ahead = type => (buffers[type] ?? buffers.audiovideo) && bufferAhead(buffers[type] ?? buffers.audiovideo);
+
+  samples.push({
+    t,
+    video: ahead('video'),
+    audio: ahead('audio'),
+    bitrate: level?.bitrate ? level.bitrate / 1e6 : undefined,
+    bandwidth: loadTime && hls.bandwidthEstimate / 1e6 || undefined,
+    load: loadTime && loadTime / 1000,
+  });
+  while (samples[0]?.t < t - HISTORY - 2000) samples.shift();
+  while (markers[0]?.t < t - HISTORY) markers.shift();
+
+  const frames = video.getVideoPlaybackQuality?.();
+  const state = failed ? 'Failed' : !played ? 'Loading' : video.ended ? 'Ended' : video.seeking ? 'Seeking'
+    : stalledAt ? 'Stalled' : video.paused ? 'Paused' : 'Playing';
+  setStats({
+    'State': state,
+    'Time': details && !failed ? `${clock(video.currentTime)} / ${clock(details.totalduration)}` : '–',
+    'Loop': head ? `${head.loop + 1} of ${head.loops}` : '–',
+    'Position in source': head && source ? `${clock(head.position)} / ${clock(source.duration)}` : '–',
+    'Next loop in': head?.next ? clock(head.next - video.currentTime) : '–',
+    'Requested duration': session.duration ? `${session.duration} s` : 'source',
+    'Playlist duration': details ? `${details.totalduration.toFixed(1)} s` : '–',
+    'Segment playing': player.frag ? `${player.frag.sn} of ${details.startSN}–${details.endSN}` : '–',
+    'Quality': level ? levelName(level) : '–',
+    'Dropped frames': frames ? `${frames.droppedVideoFrames} of ${frames.totalVideoFrames}` : '–',
+    'Stalls': String(session.stalls),
+  });
+  checkLoop();
+  updateButtons();
+  drawCharts();
+  drawTimeline();
+}
+
+function setStats(values) {
+  for (const [name, value] of Object.entries(values)) {
+    let dd = $('stats').querySelector(`[data-name="${name}"]`);
+    if (!dd) {
+      const dt = document.createElement('dt');
+      dt.textContent = name;
+      dd = document.createElement('dd');
+      dd.dataset.name = name;
+      $('stats').append(dt, dd);
+    }
+    if (dd.textContent !== value) dd.textContent = value;
+  }
+}
+
+/* ---------- Timeline ---------- */
+
+function drawTimeline() {
+  const canvas = $('timeline');
+  const { clientWidth: width, clientHeight: height } = canvas;
+  const ratio = devicePixelRatio || 1;
+  if (canvas.width !== Math.round(width * ratio)) canvas.width = Math.round(width * ratio);
+  if (canvas.height !== Math.round(height * ratio)) canvas.height = Math.round(height * ratio);
+  const g = canvas.getContext('2d');
+  g.setTransform(ratio, 0, 0, ratio, 0, 0);
+  g.clearRect(0, 0, width, height);
+
+  const total = player?.details?.totalduration;
+  if (!total) return;
+  const css = getComputedStyle(document.documentElement);
+  const color = name => css.getPropertyValue(name);
+  const x = time => Math.min(1, time / total) * width;
+
+  g.fillStyle = color('--grid');
+  g.fillRect(0, 18, width, 14);
+  g.fillStyle = color('--blue');
+  for (let i = 0; i < video.buffered.length; i++) {
+    g.fillRect(x(video.buffered.start(i)), 22, Math.max(1, x(video.buffered.end(i)) - x(video.buffered.start(i))), 6);
+  }
+
+  g.font = '11px system-ui, sans-serif';
+  g.fillStyle = color('--ink-2');
+  let labelEnd = -Infinity;
+  loopStarts().forEach((start, i) => {
+    const at = x(start);
+    g.fillRect(Math.round(at), 14, 1, 18);
+    const label = `loop ${i + 1}`;
+    const labelWidth = g.measureText(label).width;
+    if (at < labelEnd + 8 || at + labelWidth > width) return;
+    g.fillText(label, at, 10);
+    labelEnd = at + labelWidth;
+  });
+
+  g.fillStyle = color('--ink');
+  g.fillRect(Math.min(width - 3, Math.max(0, x(video.currentTime) - 1.5)), 14, 3, 22);
+}
+
+$('timeline').addEventListener('click', event => {
+  const total = player?.details?.totalduration;
+  if (total) goTo(event.offsetX / $('timeline').clientWidth * total);
+});
+
+/* ---------- Charts ---------- */
+
+const CHARTS = [
+  { title: 'Buffer ahead', unit: 's', series: [['video', 'Video', '--blue'], ['audio', 'Audio', '--orange']] },
+  { title: 'Bitrate (log scale)', unit: 'Mbps', log: true,
+    series: [['bitrate', 'Stream', '--aqua'], ['bandwidth', 'Estimated bandwidth', '--yellow']] },
+  { title: 'Segment load time', unit: 's', digits: 2, series: [['load', 'Last segment', '--violet']] },
+];
+const PAD = { left: 40, right: 8, top: 16, bottom: 20 };
+let hoverTime;
+
+for (const chart of CHARTS) {
+  const card = document.createElement('section');
+  card.className = 'card';
+  const title = document.createElement('h2');
+  title.textContent = chart.title;
+  const legend = document.createElement('div');
+  legend.className = 'legend';
+  chart.values = chart.series.map(([, name, color], i) => {
+    const item = document.createElement('span');
+    const key = document.createElement('i');
+    key.style.background = i ? `repeating-linear-gradient(90deg, var(${color}) 0 4px, transparent 4px 7px)` : `var(${color})`;
+    const value = document.createElement('b');
+    item.append(key, `${name} `, value);
+    legend.append(item);
+    return value;
+  });
+  chart.canvas = document.createElement('canvas');
+  chart.canvas.setAttribute('role', 'img');
+  chart.canvas.setAttribute('aria-label', `${chart.title}, last two minutes. The current values are above.`);
+  card.append(title, legend, chart.canvas);
+  $('charts').append(card);
+
+  chart.canvas.addEventListener('pointermove', event => {
+    const box = chart.canvas.getBoundingClientRect();
+    const share = (event.clientX - box.left - PAD.left) / (box.width - PAD.left - PAD.right);
+    hoverTime = lastTime() - HISTORY * (1 - share);
+    drawCharts();
+    showTip(event);
+  });
+  chart.canvas.addEventListener('pointerleave', () => { hoverTime = undefined; $('tip').hidden = true; drawCharts(); });
+}
+
+const lastTime = () => samples.at(-1)?.t ?? Date.now();
+const format = (value, { unit, digits = unit === 'Mbps' ? 2 : 1 }) => value === undefined ? '–' : `${value.toFixed(digits)} ${unit}`;
+
+function hovered() {
+  if (hoverTime === undefined || !samples.length) return undefined;
+  const near = samples.reduce((a, b) => Math.abs(b.t - hoverTime) < Math.abs(a.t - hoverTime) ? b : a);
+  return Math.abs(near.t - hoverTime) < 3000 ? near : undefined;
+}
+
+function showTip(event) {
+  const point = hovered();
+  $('tip').hidden = !point;
+  if (!point) return;
+  $('tip').textContent = [new Date(point.t).toLocaleTimeString(),
+    ...CHARTS.flatMap(chart => chart.series.map(([key, name]) => `${format(point[key], chart)}  ${name}`)),
+    ...markers.filter(({ t }) => Math.abs(t - point.t) < 1000).map(({ label }) => `▸ ${label}`)].join('\n');
+  const { width, height } = $('tip').getBoundingClientRect();
+  $('tip').style.left = `${Math.min(event.clientX + 14, innerWidth - width - 8)}px`;
+  $('tip').style.top = `${Math.min(event.clientY + 14, innerHeight - height - 8)}px`;
+}
+
+function drawCharts() {
+  const css = getComputedStyle(document.documentElement);
+  const color = name => css.getPropertyValue(name);
+  for (const chart of CHARTS) drawChart(chart, color);
+}
+
+function drawChart(chart, color) {
+  const { canvas, series, log: isLog, values } = chart;
+  const width = canvas.clientWidth;
+  const height = canvas.clientHeight;
+  const ratio = devicePixelRatio || 1;
+  if (canvas.width !== Math.round(width * ratio)) canvas.width = Math.round(width * ratio);
+  if (canvas.height !== Math.round(height * ratio)) canvas.height = Math.round(height * ratio);
+  const g = canvas.getContext('2d');
+  g.setTransform(ratio, 0, 0, ratio, 0, 0);
+  g.clearRect(0, 0, width, height);
+  g.font = '11px system-ui, sans-serif';
+
+  const end = lastTime();
+  const all = samples.flatMap(point => series.map(([key]) => point[key])).filter(value => value !== undefined);
+  const ticks = isLog ? logTicks(all) : linearTicks(all);
+  const scale = isLog ? value => Math.log10(Math.max(value, ticks[0])) : value => value;
+  const [low, high] = [scale(ticks[0]), scale(ticks.at(-1))];
+  const x = t => PAD.left + (1 - (end - t) / HISTORY) * (width - PAD.left - PAD.right);
+  const y = value => height - PAD.bottom - (scale(value) - low) / (high - low) * (height - PAD.top - PAD.bottom);
+  const line = (x1, y1, x2, y2, stroke) => {
+    g.strokeStyle = stroke;
+    g.lineWidth = 1;
+    g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.stroke();
+  };
+
+  g.fillStyle = color('--ink-2');
+  g.textAlign = 'right';
+  g.textBaseline = 'middle';
+  ticks.forEach((tick, i) => {
+    const at = Math.round(y(tick)) + 0.5;
+    line(PAD.left, at, width - PAD.right, at, color(i ? '--grid' : '--axis'));
+    g.fillText(String(tick), PAD.left - 6, at);
+  });
+  g.textBaseline = 'alphabetic';
+  for (const ago of [120, 60, 0]) {
+    g.textAlign = ago === 120 ? 'left' : ago ? 'center' : 'right';
+    g.fillText(ago ? `${ago} s ago` : 'now', x(end - ago * 1000), height - 5);
+  }
+
+  g.save();
+  g.beginPath(); g.rect(PAD.left, 0, width - PAD.left - PAD.right, height); g.clip();
+  // Loops first: where labels collide, theirs is the one to keep
+  const labels = [];
+  for (const { t, label } of markers.toSorted((a, b) => b.label.startsWith('loop') - a.label.startsWith('loop'))) {
+    const at = Math.round(x(t)) + 0.5;
+    g.setLineDash([3, 3]);
+    line(at, PAD.top, at, height - PAD.bottom, color('--ink-2'));
+    g.setLineDash([]);
+    const textWidth = g.measureText(label).width;
+    const from = Math.min(at + 3, width - PAD.right - textWidth);
+    if (labels.every(([a, b]) => from > b + 4 || from + textWidth < a - 4)) {
+      g.textAlign = 'left';
+      g.fillText(label, from, 11);
+      labels.push([from, from + textWidth]);
+    }
+  }
+
+  for (const [i, [key, , name]] of series.entries()) {
+    g.setLineDash(i ? [5, 4] : []); // lines often coincide, so the second lets the first show through
+    g.strokeStyle = color(name);
+    g.lineWidth = 2;
+    g.lineJoin = 'round';
+    g.beginPath();
+    let drawing = false;
+    for (const point of samples) {
+      if (point[key] === undefined) { drawing = false; continue; }
+      g[drawing ? 'lineTo' : 'moveTo'](x(point.t), y(point[key]));
+      drawing = true;
+    }
+    g.stroke();
+  }
+
+  g.setLineDash([]);
+
+  const point = hovered();
+  if (point) line(x(point.t), PAD.top, x(point.t), height - PAD.bottom, color('--ink'));
+  g.restore();
+
+  series.forEach(([key], i) => { values[i].textContent = format((point ?? samples.at(-1))?.[key], chart); });
+}
+
+function linearTicks(all) {
+  const max = Math.max(0.1, ...all);
+  const power = 10 ** Math.floor(Math.log10(max / 3));
+  const step = [1, 2, 5, 10].map(n => n * power).find(n => max / n <= 4);
+  const from = Math.floor(Math.min(0, ...all) / step);
+  return Array.from({ length: Math.ceil(max / step) - from + 1 }, (_, i) => Number(((from + i) * step).toFixed(2)));
+}
+
+function logTicks(all) {
+  const positive = all.filter(value => value > 0);
+  const from = Math.floor(Math.log10(Math.min(1, ...positive)));
+  const to = Math.max(from + 1, Math.ceil(Math.log10(Math.max(10, ...positive))));
+  return Array.from({ length: to - from + 1 }, (_, i) => Number((10 ** (from + i)).toPrecision(1)));
+}
+
+/* ---------- Log ---------- */
+
+function log(kind, message, level = '') {
+  const box = $('log');
+  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 30;
+  const now = new Date();
+  const row = document.createElement('div');
+  // Warnings and errors stay visible whatever is filtered out
+  row.className = level === 'warn' || level === 'error' ? level : `${kind} ${level}`;
+  const time = document.createElement('span');
+  time.textContent = `${now.toLocaleTimeString('en-GB')}.${String(now.getMilliseconds()).padStart(3, '0')}`;
+  const type = document.createElement('span');
+  type.textContent = level === 'warn' || level === 'error' ? level : kind;
+  const text = document.createElement('b');
+  text.style.fontWeight = 'inherit';
+  text.textContent = message;
+  row.append(time, type, text);
+  box.append(row);
+  while (box.childElementCount > MAX_LOG) box.firstElementChild.remove();
+  if (atBottom) box.scrollTop = box.scrollHeight;
+}
+
+/* ---------- Controls ---------- */
+
+function clock(seconds) {
+  const whole = Math.max(0, Math.floor(seconds));
+  const [h, m, s] = [Math.floor(whole / 3600), Math.floor(whole / 60) % 60, whole % 60];
+  return `${h ? `${h}:${String(m).padStart(2, '0')}` : m}:${String(s).padStart(2, '0')}`;
+}
+
+function levelName(level) {
+  const size = level.height ? `${level.height}p` : level.name || 'single';
+  return level.bitrate ? `${size} ${(level.bitrate / 1e6).toFixed(2)} Mbps` : size;
+}
+
+function updateButtons() {
+  for (const button of document.querySelectorAll('[data-times]')) button.disabled = !player?.source;
+  $('loopBtn').disabled = !playhead()?.next;
+  $('endBtn').disabled = !player?.played;
+}
+
+for (const name of STREAMS) $('stream').add(new Option(name, name));
+$('stream').add(new Option('Custom URL…', ''));
+$('stream').addEventListener('change', () => {
+  $('customField').hidden = $('stream').value !== '';
+  $('duration').value = ''; // it was chosen for another video
+  if ($('stream').value) start();
+  else $('custom').focus();
+});
+$('form').addEventListener('submit', event => { event.preventDefault(); if (window.Hls) start(); });
+for (const button of document.querySelectorAll('[data-times]')) {
+  button.addEventListener('click', () => multiply(Number(button.dataset.times)));
+}
+$('loopBtn').addEventListener('click', () => {
+  const next = playhead()?.next;
+  if (next) goTo(next - 10);
+});
+$('endBtn').addEventListener('click', () => goTo(player.details.totalduration - 10));
+$('clear').addEventListener('click', () => $('log').replaceChildren());
+$('copy').addEventListener('click', async () => {
+  const text = [...$('log').children].map(row => [...row.children].map(cell => cell.textContent).join('  ')).join('\n');
+  try {
+    await navigator.clipboard.writeText(text);
+    $('copy').textContent = 'Copied';
+  } catch {
+    $('copy').textContent = 'Copy failed';
+  }
+  setTimeout(() => { $('copy').textContent = 'Copy'; }, 1500);
+});
+for (const box of document.querySelectorAll('[data-kind]')) {
+  box.addEventListener('change', () => $('log').classList.toggle(`no-${box.dataset.kind}`, !box.checked));
+}
+
+if (window.Hls?.isSupported()) {
+  start();
+  setInterval(sample, SAMPLE_EVERY);
+} else {
+  log('player', window.Hls ? 'This browser has no Media Source Extensions, which hls.js needs'
+    : 'Could not load hls.js from the CDN: check the internet connection', 'error');
+}
+</script>
+</body>
+</html>

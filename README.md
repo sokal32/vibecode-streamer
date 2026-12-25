@@ -26,6 +26,8 @@ http://localhost:3000/live.m3u8?stream=BigBuckBunny
 http://localhost:3000/live.m3u8?stream=https://example.com/your/master.m3u8
 ```
 
+Or use the [test players](#test-players), which show what happens during playback.
+
 ## Features
 
 - **VOD-to-Live Conversion**: Transforms static VOD manifests into live streaming playlists
@@ -37,6 +39,28 @@ http://localhost:3000/live.m3u8?stream=https://example.com/your/master.m3u8
 - **Manifest Caching**: Keeps up to 500 recently used manifests in memory and shares simultaneous downloads
 - **CORS Enabled**: Supports cross-origin requests for web players
 - **Monitoring**: Exposes Prometheus metrics and comes with a Grafana dashboard
+- **Test Players**: Two web pages that play the live and VOD streams with live charts and an event log
+
+## Test Players
+
+[![The live and VOD test players, each with the video, playback statistics, charts and an event log](docs/test-players.jpg)](docs/test-players.jpg)
+
+Two pages in [players/](players/) play the streams and show what the player is doing. There is nothing to build: start the server with `npm run dev`, then open a page from disk in your browser.
+
+| Page | Plays | What you can change |
+|------|-------|---------------------|
+| [`players/live.html`](players/live.html) | `/live.m3u8` | The playlist window, in segments or seconds. Skip ahead, or go to 15 s before the next loop |
+| [`players/vod.html`](players/vod.html) | `/vod.m3u8` | The duration, up to any number of loops. Seek on a timeline that marks where each loop starts |
+
+Both offer the [test streams](#test-streams) and any other playlist URL, and show:
+
+- **Charts** of the last two minutes: audio and video buffer, bitrate and bandwidth, and the delay behind live or the segment load time. Loops, seeks and stalls are marked
+- **Statistics**: the current loop and position, playlist window, quality, dropped frames and stalls
+- **A log** of playlists, segments, quality changes, loops and errors, which can be filtered and copied
+
+> **Note:** The players load [hls.js](https://github.com/video-dev/hls.js) from a CDN, so they need an internet connection. They expect the server at `http://localhost:3000`; to use another address, change `SERVER` in the page. Chrome pauses the muted video while its tab is in the background, and the live player then returns to live.
+
+<sub>The screenshot shows [Big Buck Bunny](https://peach.blender.org/), © Blender Foundation, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).</sub>
 
 ## Test Streams
 
@@ -331,6 +355,7 @@ ffmpeg -i "http://localhost:3000/live.m3u8?stream=BigBuckBunny" \
 vibecode-streamer/
 ├── main.ts                  # Express server: routes, parameters, errors
 ├── streams.ts               # Predefined test streams
+├── players/                 # Test players: live.html and vod.html
 ├── src/
 │   ├── streamer.ts          # Streamer: builds the VOD and live manifests
 │   ├── looped-vod.ts        # LoopedVod: which segments play when
