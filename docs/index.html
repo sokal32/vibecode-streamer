@@ -225,6 +225,7 @@ section.doc .mode h3{margin:0 0 4px;font:800 24px/1 var(--display);text-transfor
 .mode.live h3 .tag{color:var(--tally)}
 .mode ol{margin:10px 0 12px;padding-left:20px;font-size:15px}
 .mode ol li{margin-bottom:6px}
+.mode ul{margin:10px 0 12px;font-size:15px}
 
 /* endpoints */
 .endpoint{border:1px solid var(--rule);border-radius:4px;background:var(--panel);margin:0 0 16px;overflow:hidden}
@@ -385,6 +386,7 @@ npm install</pre></div></li>
           <li><div><p>Or look at the playlist itself. Run this a few times, 10 seconds apart, and watch <code>EXT-X-MEDIA-SEQUENCE</code> climb.</p>
 <pre class="code">curl "http://localhost:3000/live.m3u8?stream=BigBuckBunny&amp;variant=0"</pre></div></li>
         </ol>
+        <p>To see what happens during playback, use the <a href="#test-players">test players</a>.</p>
         <h3>Scripts</h3>
         <div class="table-wrap"><table>
           <thead><tr><th>Command</th><th>What it does</th></tr></thead>
@@ -511,6 +513,33 @@ npm install</pre></div></li>
       <section class="doc" id="players">
         <div class="sec-no">06</div>
         <h2>Players</h2>
+        <h3 id="test-players">Test players</h3>
+        <p>The repository has two pages that play the streams and show what the player is doing. There is nothing to build: start the server, then open a page from disk in your browser.</p>
+        <figure>
+          <a href="test-players.jpg"><img src="test-players.jpg" width="2480" height="1218" loading="lazy" alt="The live and VOD test players side by side. Each has the video, playback statistics, three charts and an event log"></a>
+          <figcaption>Both players in the second loop of <a href="https://peach.blender.org/">Big Buck Bunny</a>, © Blender Foundation, <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>. Select the picture for full size.</figcaption>
+        </figure>
+        <div class="modes">
+          <div class="mode live">
+            <h3>Live <span class="tag">players/live.html</span></h3>
+            <ul>
+              <li>Skip ahead, or go to 15 s before the next loop</li>
+              <li>Set the playlist window in segments or seconds</li>
+              <li>See how far playback is behind live</li>
+            </ul>
+          </div>
+          <div class="mode">
+            <h3>VOD <span class="tag">players/vod.html</span></h3>
+            <ul>
+              <li>Loop the source to a longer duration</li>
+              <li>Seek on a timeline that marks where each loop starts</li>
+              <li>Check that playback ends where it should</li>
+            </ul>
+          </div>
+        </div>
+        <p>Both chart the audio and video buffer and the bitrate, mark every loop, seek and stall, and keep a log of playlists, segments and errors that you can filter and copy.</p>
+        <p class="muted">They load hls.js from a CDN and expect the server at <code>http://localhost:3000</code>. Chrome pauses the muted video while its tab is in the background, and the live player then returns to live.</p>
+        <h3>Your own player</h3>
         <p>Give players the master playlist, without <code>variant</code>. A single variant has no sound when the audio is a separate track.</p>
         <h3>Video.js in a browser</h3>
 <pre class="code">&lt;link href="https://vjs.zencdn.net/8.10.0/video-js.css" rel="stylesheet"&gt;
@@ -604,6 +633,7 @@ curl "http://localhost:3000/live.m3u8?stream=BigBuckBunny&amp;variant=0&amp;star
         <ul class="files">
           <li><b>main.ts</b><span>Express server: routes, parameters, errors</span></li>
           <li><b>streams.ts</b><span>The preset test streams</span></li>
+          <li><b>players/</b><span>Test players for live and VOD streams</span></li>
           <li><b>src/streamer.ts</b><span>Builds the VOD and live playlists</span></li>
           <li><b>src/looped-vod.ts</b><span>Works out which segments play when. Pure calculation, no network or clock</span></li>
           <li><b>src/manifest-loader.ts</b><span>Downloads playlists and caches them</span></li>
